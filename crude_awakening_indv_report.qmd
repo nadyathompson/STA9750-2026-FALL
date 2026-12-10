@@ -1,0 +1,279 @@
+---
+title: "Crude Awakening: How did the rise in 2026 oil prices affect public transportation ridership?"
+format: html
+---
+
+```{r}
+#| code-fold: true
+#| code-summary: "Loading the Libraries"
+#| code-overflow: wrap
+#| output: false
+
+###########loading all the libraries###########
+
+library(tidyverse)
+library(readxl)
+library(ggplot2)
+library(plotly)
+library(ggiraph)
+library(scales)
+library(lubridate)
+library(patchwork)
+```
+
+```{r}
+#| code-fold: true
+#| code-summary: "Cleaning the Data"
+#| code-overflow: wrap
+#| output: false
+
+###########loading and cleaning all the data sets###########
+
+#upt data from NTD
+pt_df <- read_excel("data/term_project/September 2026 Complete Monthly Ridership_261102.xlsx", sheet = "UPT")
+
+#daily oil prices from FRED
+oil_df <- read_excel("data/term_project/DCOILWTICO.xlsx", sheet = "Daily")
+
+clean_df <- pt_df |> 
+  select(-("1/2002":"12/2021")) |> #removes data from years we are not analyzing
+  filter(rowSums(pick("9/2025":"9/2026"), na.rm = TRUE) != 0) |> #removes agencies that have not been operating in the past year
+  filter(!is.na(Agency)) #removes summary stats at the bottom of og dataset
+
+df_summary <- pt_df |> 
+  filter(is.na(Agency)) |> #keeps summary stats at the bottom of og dataset
+  select(-("NTD ID":"Mode"), -("3 Mode"),-("1/2002":"12/2021")) |> #removes empty/unnecessary columns
+  filter(!if_all(c("1/2022":"9/2026"), is.na)) |> #removes empty rows used as spacers
+  rename(summary_description = `TOS`) |>
+  mutate(summary_description = if_else(row_number() ==7, "Rolling Reduced Reporters", summary_description)) |> #renames repeated row name
+  mutate(summary_description = if_else(row_number() ==9, "Rolling Rural Reporters", summary_description)) #renames repeated row name
+
+#transposing summary dataset
+df_summary <- df_summary |>
+  mutate(
+    description = c(
+      'Total',
+      'Reduced Reporters',
+      'Subtotal with Reduced Reporters',
+      'Rural Reporters',
+      'Subtotal with Reduced and Rural Reporter Estimates',
+      'Rolling 12-Month Sum',
+      'Rolling Reduced Reporters',
+      'Rolling 12-Month Sum with Reduced Reporters',
+      'Rolling Rural Reporters',
+      'Rolling 12-Month Sum with Reduced and Rural Reporter Estimates'
+    )) |>
+  pivot_longer(
+    cols = `1/2022`:`9/2026`,
+    names_to = "month",
+    values_to = "value"
+  ) |>
+  select(month, description, value) |>
+  pivot_wider(
+    names_from = description,
+    values_from = value
+  ) |>
+  mutate(
+    month = as.Date(paste0("1/", month), format = "%d/%m/%Y")
+  )
+
+#aggregating daily oil prices into monthly oil dataset
+monthly_oil <- oil_df |>
+  filter(observation_date <= "2026-09-30") |>
+  mutate(month = floor_date(observation_date, unit = "month")) |>
+  group_by(month) |>
+  summarize(
+    avg_oil_price = mean(DCOILWTICO, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+```{r}
+#| code-fold: true
+#| code-summary: "Plotting the Data"
+#| code-overflow: wrap
+
+###########plotting the data sets###########
+
+latest_date <- max(df_summary$month, na.rm = TRUE)
+
+#plotting total monthly upt
+upt_plot <- ggplot(
+  df_summary,
+  aes(
+    x = month,
+    y = `Subtotal with Reduced and Rural Reporter Estimates`
+  )
+) +
+  annotate( #highlighting the last 12 months
+    "rect",
+    xmin = latest_date %m-% months(12), xmax = latest_date,
+    ymin = -Inf, ymax = Inf,
+    fill = "grey", alpha = 0.50
+  ) +
+  geom_line(color = "steelblue", linewidth = 1.2) +
+  geom_point_interactive(aes(tooltip = paste(
+    format(month, "%b %Y"), "\nUPT: ", comma(`Subtotal with Reduced and Rural Reporter Estimates`))),
+    color = "steelblue", size = 2) +
+  scale_y_continuous(labels = comma) +
+  scale_x_date(date_labels = "%b %Y", date_breaks = "6 month") +
+  labs(
+    title = "Monthly Public Transit Ridership Trends from 2022-2026",
+    subtitle = "Latest 12 Months Highlighted in Grey",
+    caption = "Source: National Transit Database",
+    x = "Month",
+    y = "Total Unlinked Passenger Trips"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+girafe(upt_plot)
+
+#plotting monthly oil prices
+oil_plot <- ggplot(
+  monthly_oil,
+  aes(
+    x = month,
+    y = avg_oil_price
+  )
+) +
+  annotate( #highlighting the last 12 months
+    "rect",
+    xmin = latest_date %m-% months(12), xmax = latest_date,
+    ymin = -Inf, ymax = Inf,
+    fill = "grey", alpha = 0.50
+  ) +
+  geom_line(color = "steelblue", linewidth = 1.2) +
+  geom_point_interactive(aes(tooltip = paste(
+    format(month, "%b %Y"), "\nAverage Oil Price: ", dollar(avg_oil_price))),
+    color = "steelblue", size = 2) +
+  geom_point(color = "steelblue", size = 2) +
+  scale_y_continuous(labels = dollar) +
+  scale_x_date(date_labels = "%b %Y", date_breaks = "6 month") +
+  labs(
+    title = "Average Price of WTI Crude Oil",
+    subtitle = "Latest 12 Months Highlighted in Grey",
+    caption = "Source: FRED (Federal Reserve Bank of St. Louis)",
+    x = "Month",
+    y = "Dollars per Barrel"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+girafe(oil_plot)
+
+
+upt_plot/oil_plot #transposes graphs on top of each other
+```
+
+```{r}
+#| code-fold: true
+#| code-summary: "Correlation Analysis"
+#| code-overflow: wrap
+#| warning: false
+
+###########correlation analysis###########
+
+#creating simple data set with just dates and ridership totals
+ridership <- df_summary |> 
+  select(month, `Subtotal with Reduced and Rural Reporter Estimates`) |> 
+  rename(total_ridership = `Subtotal with Reduced and Rural Reporter Estimates`)
+
+#joining with monthly oil df
+combined <- ridership |>
+  left_join(monthly_oil, by = "month")
+
+#calculating percent change
+combined <- combined |>
+  arrange(month) |>
+  mutate(
+    oil_pct_change =
+      100 * (avg_oil_price / lag(avg_oil_price) - 1),
+    
+    ridership_pct_change =
+      100 * (total_ridership / lag(total_ridership) - 1)
+  )
+
+#correlation tests
+cor.test(
+  combined$oil_pct_change,
+  combined$ridership_pct_change
+)
+
+combined <- combined |>
+  mutate(
+    oil_pct_change_lag1 = lag(oil_pct_change)
+  )
+
+cor.test(
+  combined$oil_pct_change_lag1,
+  combined$ridership_pct_change
+)
+
+#regression model
+model <- lm(ridership_pct_change ~ oil_pct_change,
+            data = combined)
+
+summary(model)
+
+#plotting correlation analysis
+ggplot(combined,
+       aes(x = oil_pct_change,
+           y = ridership_pct_change)) +
+  geom_point() +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    x = "Oil Price % Change",
+    y = "Transit Ridership % Change",
+    title = "Relationship Between Oil Price and Transit Ridership Changes"
+  ) +
+  theme_minimal()
+
+
+#final plot with highlighted 2026 values (no interactivity)
+combined <- combined |>
+  mutate(
+    period = if_else(year(month) == 2026,
+                     "2026",
+                     "2022-2025")
+  )
+
+ggplot(
+  combined,
+  aes(
+    x = oil_pct_change,
+    y = ridership_pct_change
+  )
+) +
+  geom_point(
+    aes(color = period),
+    size = 3
+  ) +
+  geom_smooth(
+    method = "lm",
+    se = TRUE,
+    color = "black"
+  ) +
+  scale_color_manual(
+    values = c(
+      "2022-2025" = "steelblue",
+      "2026" = "firebrick"
+    )
+  ) +
+  labs(
+    title = "Oil Price Changes vs. Transit Ridership Changes",
+    subtitle = "Monthly percent changes in national ridership and crude oil prices, January 2022–September 2026",
+    x = "Oil Price % Change",
+    y = "Ridership % Change",
+    color = "Period"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "top",
+    legend.title = element_blank()
+  )
+
+```
