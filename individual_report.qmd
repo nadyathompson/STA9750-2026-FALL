@@ -11,98 +11,373 @@ format: html
 
 ###########loading all the libraries###########
 
+library(httr2)
+library(fs)
 library(tidyverse)
-library(readxl)
 library(ggplot2)
 library(plotly)
 library(ggiraph)
 library(scales)
 library(lubridate)
 library(patchwork)
+library(gt)
 ```
+## Introduction
+
+## Diving into the Data
+
+### Data Sources
+Two datasets were used in this analysis.
+
+The first dataset contains monthly public transportation ridership observations from the Federal Transit Administration's National Transit Database (NTD).
+
+The NTD collects transportation operating information, including unlinked passenger trips, vehicle revenue miles, vehicle revenue hours, and vehicles operated in maximum service. Its monthly reporting system primarily covers urban transit agencies meeting federal reporting requirements. [transit.dot.gov]
+For this analysis, I focused on **Unlinked Passenger Trips (UPT)**.
+
+An unlinked passenger trip represents an individual boarding of a public transportation vehicle. For example, a passenger transferring between two buses generates two unlinked passenger trips rather than one complete journey. Consequently, UPT measures transit boardings rather than unique commuters or completed journeys.
+
+The dataset was obtained directly through the Department of Transportation's public API:
+https://data.transportation.gov/resource/8bui-9xvu.csv
+
+I used the httr2 package to send HTTP requests to the API. A SoQL query selected the observation dates and UPT values, aggregated ridership across transit agencies, and returned monthly national totals. This method has several advantages. First, it creates a reproducible process for obtaining data. Second, it eliminates the need for manually maintained spreadsheets. Third, filtering and aggregation occur on the server before the data are transferred into R.
+
+However, an important limitation concerns the population represented by the dataset.
+The monthly NTD release primarily reflects urban transit agencies. Smaller and rural transportation providers may not be represented in the same manner as full monthly reporters. Therefore, the resulting ridership measure should not be interpreted as a complete census of every public transportation trip in the country.
+
+Another consideration is that the NTD creates estimates of UPT for missing observations. These adjustments are incorporated into the published data (separate from the total UPT values), but not in the API data used in this analysis.
+
+The second dataset contains average monthly West Texas Intermediate crude oil prices obtained from Federal Reserve Economic Data (FRED). The raw data originates from the U.S. Energy Information Administration.
+
+I retrieved the data using the quantmod package's getSymbols() function. WTI was selected for all of our analysis because it provides a consistent benchmark for examining changes in crude oil prices over time. However, crude oil prices are not identical to retail gasoline prices. Consumers generally respond to the prices they encounter when purchasing fuel rather than directly observing crude oil markets.
+
+Consequently, using WTI introduces a distinction between the variable measured in this study and the direct transportation costs experienced by commuters. This distinction is considered when interpreting the findings.
 
 ```{r}
 #| code-fold: true
-#| code-summary: "Cleaning the Data"
+#| code-summary: "Loading the Data"
 #| code-overflow: wrap
 #| output: false
 
-###########loading and cleaning all the data sets###########
-
-#upt data from NTD
-pt_df <- read_excel("data/term_project/September 2026 Complete Monthly Ridership_261102.xlsx", sheet = "UPT")
-
-#daily oil prices from FRED
-oil_df <- read_excel("data/term_project/DCOILWTICO.xlsx", sheet = "Daily")
-
-clean_df <- pt_df |> 
-  select(-("1/2002":"12/2021")) |> #removes data from years we are not analyzing
-  filter(rowSums(pick("9/2025":"9/2026"), na.rm = TRUE) != 0) |> #removes agencies that have not been operating in the past year
-  filter(!is.na(Agency)) #removes summary stats at the bottom of og dataset
-
-df_summary <- pt_df |> 
-  filter(is.na(Agency)) |> #keeps summary stats at the bottom of og dataset
-  select(-("NTD ID":"Mode"), -("3 Mode"),-("1/2002":"12/2021")) |> #removes empty/unnecessary columns
-  filter(!if_all(c("1/2022":"9/2026"), is.na)) |> #removes empty rows used as spacers
-  rename(summary_description = `TOS`) |>
-  mutate(summary_description = if_else(row_number() ==7, "Rolling Reduced Reporters", summary_description)) |> #renames repeated row name
-  mutate(summary_description = if_else(row_number() ==9, "Rolling Rural Reporters", summary_description)) #renames repeated row name
-
-#transposing summary dataset
-df_summary <- df_summary |>
-  mutate(
-    description = c(
-      'Total',
-      'Reduced Reporters',
-      'Subtotal with Reduced Reporters',
-      'Rural Reporters',
-      'Subtotal with Reduced and Rural Reporter Estimates',
-      'Rolling 12-Month Sum',
-      'Rolling Reduced Reporters',
-      'Rolling 12-Month Sum with Reduced Reporters',
-      'Rolling Rural Reporters',
-      'Rolling 12-Month Sum with Reduced and Rural Reporter Estimates'
-    )) |>
-  pivot_longer(
-    cols = `1/2022`:`9/2026`,
-    names_to = "month",
-    values_to = "value"
-  ) |>
-  select(month, description, value) |>
-  pivot_wider(
-    names_from = description,
-    values_from = value
-  ) |>
-  mutate(
-    month = as.Date(paste0("1/", month), format = "%d/%m/%Y")
+load_ntd_ridership <- function(){
+  
+  #API endpoint
+  url <- "https://data.transportation.gov/resource/8bui-9xvu.csv"
+  
+  #construct API query
+  query <- paste(
+    "SELECT date_trunc_ym(date) AS month,",
+    "SUM(upt) AS total_ridership",
+    "WHERE date >= '2022-01-01T00:00:00'",
+    "AND date < '2026-10-01T00:00:00'",
+    "GROUP BY date_trunc_ym(date)",
+    "ORDER BY date_trunc_ym(date)",
+    "LIMIT 5000"
   )
+  
+  #request data through API
+  response <- request(url) |>
+    req_url_query(`$query` = query) |>
+    req_perform()
+  
+  #turn response into dataframe
+  ntd_data <- response |>
+    resp_body_string() |>
+    read_csv(show_col_types = FALSE)
+  
+  #Clean monthly data
+  ntd_data <- ntd_data |>
+    mutate(
+      month = as.Date(month),
+      total_ridership = as.numeric(total_ridership)
+    )
+  
+  return(ntd_data)
+}
 
-#aggregating daily oil prices into monthly oil dataset
-monthly_oil <- oil_df |>
-  filter(observation_date <= "2026-09-30") |>
-  mutate(month = floor_date(observation_date, unit = "month")) |>
-  group_by(month) |>
-  summarize(
-    avg_oil_price = mean(DCOILWTICO, na.rm = TRUE),
-    .groups = "drop"
+# Retrieve data
+monthly_ridership <- load_ntd_ridership()
+
+
+
+#you can retrieve FRED data easily with quantmod
+library(quantmod)
+
+# Retrieve monthly oil prices from FRED
+oil_prices <- getSymbols(
+  "MCOILWTICO",
+  src = "FRED",
+  auto.assign = FALSE
+)
+
+# Convert to dataframe
+monthly_oil <- tibble(
+  month = as.Date(index(oil_prices)),
+  avg_oil_price = as.numeric(oil_prices$MCOILWTICO)
+)
+
+# Keep January 2022 through October 2026
+monthly_oil <- monthly_oil |>
+  filter(
+    month >= as.Date("2022-01-01"),
+    month <= as.Date("2026-09-01")
   )
+```
+
+The NTD has different categories of reporters (agencies). Full reporters operate more than 30 vehicles, Reduced and Rural reporters (categorized as “Small Systems Reporters”) operate fewer vehicles, and do not have to report to the NTD as frequently as full reporters. The data obtained from the NTD's API does not include these smaller reporters, so they are not included in this analysis. While this does create a biad to the more urbanized areas of the country, it is also why we decided to look at driving activity *and* public transportation in our study: to hopefully learn the full effect of this year’s oil price spike(s) on America’s commute. 
+
+### Quality Control
+```{r}
+#| code-fold: true
+#| code-summary: "Checking Date Coverage"
+#| code-overflow: wrap
+#| output: false
+
+# Define analysis period
+start_date <- as.Date("2022-01-01")
+end_date <- as.Date("2026-09-01")
+
+# Generate expected monthly dates
+expected_months <- tibble(
+  month = seq(
+    from = start_date,
+    to = end_date,
+    by = "month"
+  )
+)
+
+# Identify months missing from transit dataset
+missing_transit_months <- expected_months |>
+  anti_join(monthly_ridership, by = "month")
+
+# Identify months missing from oil dataset
+missing_oil_months <- expected_months |>
+  anti_join(monthly_oil, by = "month")
+
+# Display results
+missing_transit_months
+missing_oil_months
 ```
 
 ```{r}
 #| code-fold: true
-#| code-summary: "Plotting the Data"
+#| code-summary: "Data Quality Validation"
+#| code-overflow: wrap
+#| output: false
+
+# Missing values
+missing_transit <- sum(is.na(monthly_ridership$total_ridership))
+missing_oil <- sum(is.na(monthly_oil$avg_oil_price))
+
+# Duplicate months
+duplicate_transit <- sum(duplicated(monthly_ridership$month))
+duplicate_oil <- sum(duplicated(monthly_oil$month))
+
+# Missing months in the analysis period
+missing_transit_dates <- nrow(missing_transit_months)
+missing_oil_dates <- nrow(missing_oil_months)
+
+# Number of observations
+n_transit <- nrow(monthly_ridership)
+n_oil <- nrow(monthly_oil)
+```
+
+Before conducting exploratory and statistical analyses, both datasets were evaluated for completeness and consistency. The transit dataset contained `{r} n_transit` monthly observations, while the oil-price dataset contained `{r} n_oil` observations. An examination of missing values identified `{r} missing_transit` missing ridership values and `{r} missing_oil` missing oil-price values. Additionally, the datasets contained `{r} duplicate_transit` and `{r} duplicate_oil` duplicate months, respectively. Comparing both datasets against the expected monthly sequence revealed `{r} missing_transit_dates` missing months in the transit data and `{r} missing_oil_dates` in the oil-price data. These checks provided an initial assessment of data quality before the datasets were combined for further analysis.
+
+### Joining the Data
+```{r}
+#| code-fold: true
+#| code-summary: "Joining the Data"
+#| code-overflow: wrap
+#| output: false
+
+#join datasets by month
+combined <- monthly_ridership |>
+  inner_join(
+    monthly_oil,
+    by = "month",
+    relationship = "one-to-one"
+  ) |>
+  arrange(month)
+
+#calculate monthly percentage changes
+combined <- combined |>
+  mutate(
+    oil_pct_change =
+      100 * (avg_oil_price / lag(avg_oil_price) - 1),
+
+    ridership_pct_change =
+      100 * (total_ridership / lag(total_ridership) - 1)
+  )
+
+#calculate number of complete observations
+complete_observations <- combined |>
+  filter(
+    is.finite(oil_pct_change),
+    is.finite(ridership_pct_change)
+  ) |>
+  nrow()
+```
+After verifying the completeness of both datasets, the monthly observations were combined using their common date variable. This resulted in a dataset containing `{r} nrow(combined)` monthly observations. To facilitate comparisons between two variables measured in different units, monthly percentage changes were calculated for both oil prices and public transportation ridership. Since percentage changes require a preceding observation, the first month could not be used in the subsequent statistical analysis. After accounting for this limitation, `{r} complete_observations` complete monthly observations remained.
+
+
+```{r}
+#| code-fold: true
+#| code-summary: "Checking for Invalid Values and Potential Outliers"
+#| code-overflow: wrap
+#| output: false
+
+#identify invalid observations
+invalid_data <- combined |>
+  filter(
+    is.na(total_ridership) |
+    is.na(avg_oil_price) |
+    !is.finite(total_ridership) |
+    !is.finite(avg_oil_price) |
+    total_ridership < 0 |
+    avg_oil_price <= 0
+  )
+
+#count invalid observations
+invalid_count <- nrow(invalid_data)
+
+#function to flag observations using IQR
+flag_outliers <- function(x) {
+
+  q1 <- quantile(x, 0.25, na.rm = TRUE)
+  q3 <- quantile(x, 0.75, na.rm = TRUE)
+
+  iqr <- q3 - q1
+
+  lower_bound <- q1 - 1.5 * iqr
+  upper_bound <- q3 + 1.5 * iqr
+
+  #flag observations outside the bounds
+  !is.na(x) & (x < lower_bound | x > upper_bound)
+}
+
+#identify potential outliers
+combined <- combined |>
+  mutate(
+    oil_outlier = flag_outliers(oil_pct_change),
+
+    ridership_outlier = flag_outliers(ridership_pct_change)
+  )
+
+#extract unusual observations
+outlier_data <- combined |>
+  filter(
+    oil_outlier | ridership_outlier
+  ) |>
+  select(
+    month,
+    oil_pct_change,
+    ridership_pct_change,
+    oil_outlier,
+    ridership_outlier
+  )
+
+#count outliers
+oil_outlier_count <- sum(combined$oil_outlier)
+
+ridership_outlier_count <- sum(combined$ridership_outlier)
+
+total_outlier_months <- nrow(outlier_data)
+```
+No invalid numerical observations were identified in the combined dataset, providing additional confidence that the data were suitable for subsequent analysis.
+
+Potential outliers were identified using the interquartile range method, which flags observations falling substantially outside the typical distribution. This analysis identified `{r} oil_outlier_count` unusual monthly oil-price changes and `{r} ridership_outlier_count` unusual monthly ridership changes. In total, `{r} total_outlier_months` distinct months were flagged for further examination. Since these observations may reflect genuine economic or transportation developments, they were not automatically removed from the dataset.
+
+```{r}
+#| code-fold: true
+#| code-summary: "Investigating Unusual Observations"
 #| code-overflow: wrap
 
-###########plotting the data sets###########
+library(gt)
 
-latest_date <- max(df_summary$month, na.rm = TRUE)
+# Format flagged observations
+outlier_data |>
+  mutate(
+    month = format(month, "%B %Y"),
+    oil_outlier = if_else(oil_outlier, "Yes", "No"),
+    ridership_outlier = if_else(ridership_outlier, "Yes", "No")
+  ) |>
+  gt() |>
+  tab_header(
+    title = "Potentially Unusual Monthly Changes",
+    subtitle = "January 2022 - September 2026"
+  ) |>
+  cols_label(
+    month = "Month",
+    oil_pct_change = "Oil Price Change",
+    ridership_pct_change = "Ridership Change",
+    oil_outlier = "Oil Outlier",
+    ridership_outlier = "Ridership Outlier"
+  ) |>
+  fmt_number(
+    columns = c(
+      oil_pct_change,
+      ridership_pct_change
+    ),
+    decimals = 2,
+    pattern = "{x}%"
+  ) |>
+  opt_row_striping()
+```
+
+Potential outliers were identified using the interquartile range method, which flagged two months with unusually large percentage changes. In March 2022, public transit ridership increased by 20.35%, while oil prices increased by 18.40%. In March 2026, both variables were flagged as outliers, with oil prices increasing by 41.65% and ridership increasing by 17.95%. Both observations were retained because the analysis focuses on changes in oil prices and transportation behavior, making these unusual movements potentially relevant to the research question. If we look to the past for some context, there was a spike in oil prices in March 2022 due to Russia's invasion in Ukraine the month prior. The US war in Iran created the oil spike we see in March 2026. For the transit spike, we saw a large increase in travel in spring 2022 due to COVID-19 restrictions being eased globally. 
+
+```{r}
+#| code-fold: true
+#| code-summary: "Preparing Final Analysis Dataset"
+#| code-overflow: wrap
+#| output: false
+
+analysis_data <- combined |>
+  filter(
+    is.finite(oil_pct_change),
+    is.finite(ridership_pct_change)
+  )
+
+# Number of usable observations
+final_observations <- nrow(analysis_data)
+
+# Count excluded observations
+excluded_observations <- nrow(combined) - final_observations
+```
+After completing the data quality assessment, the dataset was prepared for statistical analysis. Observations with missing or nonfinite percentage changes were excluded, reducing the dataset to `{r} final_observations` usable monthly observations. In total, `{r} excluded_observations` observation was excluded: the first row of percent change data. 
+
+## Exploratory Data Analysis
+```{r}
+#| code-fold: true
+#| code-summary: "Summarizing Ridership Trends"
+#| code-overflow: wrap
+
+#calculating summary statistics
+ridership_summary <- monthly_ridership |>
+  summarise(
+    average_ridership = mean(total_ridership, na.rm = TRUE),
+
+    lowest_ridership = min(total_ridership, na.rm = TRUE),
+
+    highest_ridership = max(total_ridership, na.rm = TRUE),
+
+    ridership_sd = sd(total_ridership, na.rm = TRUE)
+  )
+
+highest_ridership_month <- monthly_ridership |>
+  slice_max(total_ridership, n = 1, with_ties = FALSE)
+
+lowest_ridership_month <- monthly_ridership |>
+  slice_min(total_ridership, n = 1, with_ties = FALSE)
+
+latest_date <- max(monthly_ridership$month, na.rm = TRUE)
 
 #plotting total monthly upt
 upt_plot <- ggplot(
-  df_summary,
+  monthly_ridership,
   aes(
     x = month,
-    y = `Subtotal with Reduced and Rural Reporter Estimates`
+    y = total_ridership
   )
 ) +
   annotate( #highlighting the last 12 months
@@ -113,7 +388,7 @@ upt_plot <- ggplot(
   ) +
   geom_line(color = "steelblue", linewidth = 1.2) +
   geom_point_interactive(aes(tooltip = paste(
-    format(month, "%b %Y"), "\nUPT: ", comma(`Subtotal with Reduced and Rural Reporter Estimates`))),
+    format(month, "%b %Y"), "\nUPT: ", comma(total_ridership))),
     color = "steelblue", size = 2) +
   scale_y_continuous(labels = comma) +
   scale_x_date(date_labels = "%b %Y", date_breaks = "6 month") +
@@ -130,6 +405,29 @@ upt_plot <- ggplot(
   )
 
 girafe(upt_plot)
+```
+Figure 1 illustrates national public transportation ridership between January 2022 and September 2026. During this period, average monthly ridership was approximately `{r} scales::comma(round(ridership_summary$average_ridership))` unlinked passenger trips. The highest monthly ridership occurred in `{r} format(highest_ridership_month$month, "%B %Y")`, while the lowest was recorded in `{r} format(lowest_ridership_month$month, "%B %Y")`. These differences demonstrate variation in transit use over time, motivating further investigation into whether some of these changes may be associated with fluctuations in crude oil prices.
+
+```{r}
+#| code-fold: true
+#| code-summary: "Summarizing Oil Price Trends"
+#| code-overflow: wrap
+
+#calculating summary statistics
+oil_summary <- monthly_oil |>
+  summarise(
+    average_price = mean(avg_oil_price, na.rm = TRUE),
+
+    lowest_price = min(avg_oil_price, na.rm = TRUE),
+
+    highest_price = max(avg_oil_price, na.rm = TRUE)
+  )
+
+highest_oil_month <- monthly_oil |>
+  slice_max(avg_oil_price, n = 1, with_ties = FALSE)
+
+lowest_oil_month <- monthly_oil |>
+  slice_min(avg_oil_price, n = 1, with_ties = FALSE)
 
 #plotting monthly oil prices
 oil_plot <- ggplot(
@@ -164,116 +462,484 @@ oil_plot <- ggplot(
     axis.text.x = element_text(angle = 45, hjust = 1)
   )
 girafe(oil_plot)
+```
+Figure 2 shows monthly WTI crude oil prices over the same period. The average monthly price was approximately \$`{r} round(oil_summary$average_price, 2)` per barrel, with the highest price recorded in `{r} format(highest_oil_month$month, "%B %Y")` and the lowest in `{r} format(lowest_oil_month$month, "%B %Y")`. The visualization provides context for the substantial price movements observed during 2026 and allows comparisons with earlier periods. However, differences in the overall shapes of the oil-price and ridership series suggest that changes in crude oil prices should not automatically be assumed to explain changes in transit ridership.
 
+**Seasonal Analysis**
+```{r}
+#| code-fold: true
+#| code-summary: "Seasonal Ridership Patterns"
+#| code-overflow: wrap
+#| warning: false
 
-upt_plot/oil_plot #transposes graphs on top of each other
+#prepping seasonal data
+seasonal_data <- monthly_ridership |>
+  mutate(
+    year = year(month),
+    month_name = month(month, label = TRUE, abbr = TRUE)
+  )
+
+#monthly ridership by year plot
+ggplot(
+  seasonal_data,
+  aes(
+    x = month_name,
+    y = total_ridership,
+    group = year,
+    color = factor(year)
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_y_continuous(labels = scales::comma) +
+  labs(
+    title = "Seasonal Patterns in Public Transit Ridership",
+    subtitle = "Monthly Ridership by Calendar Year (2026 through September)",
+    x = "Month",
+    y = "Total Unlinked Passenger Trips",
+    color = "Year",
+    caption = "Source: National Transit Database"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom"
+  )
 ```
 
 ```{r}
 #| code-fold: true
-#| code-summary: "Correlation Analysis"
+#| code-summary: "February-to-March Ridership Changes"
+#| code-overflow: wrap
+
+#March observations
+march_changes <- combined |>
+  filter(lubridate::month(month) == 3) |>
+  mutate(year = lubridate::year(month)) |>
+  select(
+    year,
+    oil_pct_change,
+    ridership_pct_change
+  )
+
+march_changes |>
+  gt() |>
+  tab_header(
+    title = "February-to-March Percentage Changes",
+    subtitle = "Comparing Oil Prices and Transit Ridership"
+  ) |>
+  cols_label(
+    year = "Year",
+    oil_pct_change = "Oil Price Change",
+    ridership_pct_change = "Ridership Change"
+  ) |>
+  fmt_number(
+    columns = c(
+      oil_pct_change,
+      ridership_pct_change
+    ),
+    decimals = 2,
+    pattern = "{x}%"
+  ) |>
+  opt_row_striping()
+```
+To further investigate the unusual ridership increases identified during the data quality assessment, February-to-March percentage changes were compared across all five years. The results revealed a consistent pattern: public transit ridership increased between February and March every year, regardless of changes in crude oil prices. For example, in March 2023 and March 2025, oil prices decreased by 4.62% and 4.60%, respectively, while ridership increased by 16.35% and 13.47%. This suggests that recurring seasonal patterns may help explain the substantial ridership increase observed in March 2026.
+
+Interestingly, despite the exceptional 41.65% increase in oil prices during March 2026, ridership increased by 17.95%, which was lower than the 20.35% increase recorded in March 2022. This finding challenges the assumption that larger increases in oil prices necessarily correspond to larger increases in public transit ridership.
+
+
+```{r}
+#| code-fold: true
+#| code-summary: "Comparing Monthly Percentage Changes"
 #| code-overflow: wrap
 #| warning: false
 
-###########correlation analysis###########
-
-#creating simple data set with just dates and ridership totals
-ridership <- df_summary |> 
-  select(month, `Subtotal with Reduced and Rural Reporter Estimates`) |> 
-  rename(total_ridership = `Subtotal with Reduced and Rural Reporter Estimates`)
-
-#joining with monthly oil df
-combined <- ridership |>
-  left_join(monthly_oil, by = "month")
-
-#calculating percent change
-combined <- combined |>
-  arrange(month) |>
+#reshape data for plotting
+change_data <- analysis_data |>
+  select(
+    month,
+    oil_pct_change,
+    ridership_pct_change
+  ) |>
+  pivot_longer(
+    cols = c(
+      oil_pct_change,
+      ridership_pct_change
+    ),
+    names_to = "variable",
+    values_to = "pct_change"
+  ) |>
   mutate(
-    oil_pct_change =
-      100 * (avg_oil_price / lag(avg_oil_price) - 1),
-    
-    ridership_pct_change =
-      100 * (total_ridership / lag(total_ridership) - 1)
+    variable = recode(
+      variable,
+      oil_pct_change = "WTI Crude Oil",
+      ridership_pct_change = "Transit Ridership"
+    )
   )
 
-#correlation tests
-cor.test(
-  combined$oil_pct_change,
-  combined$ridership_pct_change
-)
-
-combined <- combined |>
-  mutate(
-    oil_pct_change_lag1 = lag(oil_pct_change)
-  )
-
-cor.test(
-  combined$oil_pct_change_lag1,
-  combined$ridership_pct_change
-)
-
-#regression model
-model <- lm(ridership_pct_change ~ oil_pct_change,
-            data = combined)
-
-summary(model)
-
-#plotting correlation analysis
-ggplot(combined,
-       aes(x = oil_pct_change,
-           y = ridership_pct_change)) +
-  geom_point() +
-  geom_smooth(method = "lm", se = TRUE) +
-  labs(
-    x = "Oil Price % Change",
-    y = "Transit Ridership % Change",
-    title = "Relationship Between Oil Price and Transit Ridership Changes"
-  ) +
-  theme_minimal()
-
-
-#final plot with highlighted 2026 values (no interactivity)
-combined <- combined |>
-  mutate(
-    period = if_else(year(month) == 2026,
-                     "2026",
-                     "2022-2025")
-  )
-
+#monthly percentage changes plot
 ggplot(
-  combined,
+  change_data,
   aes(
-    x = oil_pct_change,
-    y = ridership_pct_change
+    x = month,
+    y = pct_change,
+    color = variable
   )
 ) +
-  geom_point(
-    aes(color = period),
-    size = 3
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "gray60"
   ) +
-  geom_smooth(
-    method = "lm",
-    se = TRUE,
-    color = "black"
-  ) +
+  geom_line(linewidth = 0.9) +
   scale_color_manual(
     values = c(
-      "2022-2025" = "steelblue",
-      "2026" = "firebrick"
+      "WTI Crude Oil" = "firebrick",
+      "Transit Ridership" = "steelblue"
     )
   ) +
+  scale_x_date(
+    date_labels = "%Y",
+    date_breaks = "1 year"
+  ) +
   labs(
-    title = "Oil Price Changes vs. Transit Ridership Changes",
-    subtitle = "Monthly percent changes in national ridership and crude oil prices, January 2022–September 2026",
-    x = "Oil Price % Change",
-    y = "Ridership % Change",
-    color = "Period"
+    title = "Monthly Changes in Oil Prices and Transit Ridership",
+    subtitle = "January 2022 - September 2026",
+    x = "Month",
+    y = "Monthly Percentage Change (%)",
+    color = NULL,
+    caption = "Sources: FRED and National Transit Database"
   ) +
   theme_minimal() +
   theme(
-    legend.position = "top",
-    legend.title = element_blank()
+    legend.position = "bottom"
+  )
+```
+To examine whether this pattern extended beyond March, monthly percentage changes in both variables were plotted throughout the study period. The visualization revealed considerable fluctuations, with numerous months in which oil prices and transit ridership moved in different directions. Although some periods exhibited simultaneous increases or decreases, there was no obvious, consistent relationship between the two variables. These findings suggest that changes in crude oil prices alone may not adequately explain fluctuations in public transit use. Consequently, correlation and regression analyses were conducted to evaluate the direction, strength, and statistical significance of the relationship.
+
+
+## Statistical Analysis
+
+**Initial Statistical Relationships**
+```{r}
+#| code-fold: true
+#| code-summary: "Statistical Analysis"
+#| code-overflow: wrap
+#| output: false
+
+#############pearson correlation analysis#############
+correlation_test <- cor.test(
+  analysis_data$oil_pct_change,
+  analysis_data$ridership_pct_change,
+  method = "pearson"
+)
+
+correlation_coefficient <- unname(correlation_test$estimate)
+
+correlation_pvalue <- correlation_test$p.value
+
+correlation_ci <- correlation_test$conf.int
+
+#############one month lagged correlation#############
+
+#creating lagged oil-price variable
+lagged_data <- combined |>
+  arrange(month) |>
+  mutate(
+    oil_pct_change_lag1 = lag(oil_pct_change)
+  ) |>
+  filter(
+    is.finite(oil_pct_change_lag1),
+    is.finite(ridership_pct_change)
   )
 
+#calculating lagged correlation
+lagged_test <- cor.test(
+  lagged_data$oil_pct_change_lag1,
+  lagged_data$ridership_pct_change,
+  method = "pearson"
+)
+
+lagged_correlation <- unname(lagged_test$estimate)
+
+lagged_pvalue <- lagged_test$p.value
+
+#############linear regression analysis#############
+model <- lm(
+  ridership_pct_change ~ oil_pct_change,
+  data = analysis_data
+)
+
+#store summary
+model_summary <- summary(model)
+
+#regression results
+regression_slope <- coef(model)["oil_pct_change"]
+
+regression_pvalue <-
+  model_summary$coefficients["oil_pct_change", "Pr(>|t|)"]
+
+regression_r2 <- model_summary$r.squared
+
+#calculating 95% confidence interval
+regression_ci <- confint(
+  model,
+  "oil_pct_change",
+  level = 0.95
+)
 ```
+
+
+```{r}
+#| code-fold: true
+#| code-summary: "Summary of Statistical Results"
+#| code-overflow: wrap
+
+#results dataframe
+results_table <- tibble(
+  Analysis = c(
+    "Pearson Correlation",
+    "One-Month Lagged Correlation",
+    "Linear Regression"
+  ),
+
+  Estimate = c(
+    correlation_coefficient,
+    lagged_correlation,
+    regression_slope
+  ),
+
+  `P-Value` = c(
+    correlation_pvalue,
+    lagged_pvalue,
+    regression_pvalue
+  ),
+
+  `Observations` = c(
+    nrow(analysis_data),
+    nrow(lagged_data),
+    nrow(analysis_data)
+  )
+)
+
+results_table |>
+  gt() |>
+  tab_header(
+    title = "Relationship Between Oil Prices and Transit Ridership",
+    subtitle = "Monthly Percentage Changes, 2022–2026"
+  ) |>
+  cols_label(
+    Analysis = "Statistical Analysis",
+    Estimate = "Estimate",
+    `P-Value` = "P-Value",
+    Observations = "Observations"
+  ) |>
+  fmt_number(
+    columns = Estimate,
+    decimals = 3
+  ) |>
+  fmt_number(
+    columns = `P-Value`,
+    decimals = 3
+  ) |>
+  fmt_integer(
+    columns = Observations
+  ) |>
+  tab_source_note(
+    source_note = paste(
+      "Correlation estimates are Pearson r;",
+      "the regression estimate is the slope in percentage points."
+    )
+  ) |>
+  opt_row_striping()
+```
+
+To evaluate the relationship between changes in crude oil prices and public transportation ridership, Pearson correlation and linear regression analyses were conducted using monthly percentage changes. The Pearson correlation coefficient was `{r} round(correlation_coefficient, 3)` (p = `{r} signif(correlation_pvalue, 2)`), indicating a modest positive association between the variables. A simple linear regression produced a coefficient of `{r} round(regression_slope, 3)` (p = `{r} signif(regression_pvalue, 2)`), suggesting that a one-percentage-point increase in monthly oil-price growth was associated with an estimated `{r} round(regression_slope, 3)`-percentage-point increase in transit ridership growth. However, the model explained approximately `{r} round(regression_r2, 3)*100`% of the variation in ridership changes, indicating that other factors likely contribute substantially to monthly fluctuations. A one-month lagged correlation was also examined to investigate whether oil-price changes preceded ridership changes. This relationship was considerably weaker (r = `{r} round(lagged_correlation, 3)`, p = `{r} signif(lagged_pvalue, 3)`), providing insufficient evidence of a statistically significant association at the one-month lag.
+
+**Model Diagnostics**
+
+Although the initial regression suggested a statistically significant relationship, additional diagnostic testing raised concerns about whether the model adequately captured the patterns in the data.
+
+One important finding came from examining the relationship between the regression's unexplained variation and previous months. The diagnostic plot showed a particularly noticeable correlation at a twelve-month interval, suggesting that recurring annual patterns remained unaccounted for.
+
+This finding was consistent with the exploratory analysis, which demonstrated that transit ridership followed seasonal patterns, including consistent increases between February and March. Because these recurring patterns could influence the estimated relationship between oil prices and ridership, an additional regression was developed to account for differences across calendar months.
+
+```{r}
+#| code-fold: true
+#| code-summary: "Outlier Sensitivity Analysis"
+#| code-overflow: wrap
+#| output: false
+
+#fit original model
+model_all <- lm(
+  ridership_pct_change ~ oil_pct_change,
+  data = analysis_data
+)
+
+#create dataset excluding flagged months
+no_outliers <- analysis_data |>
+  filter(
+    !oil_outlier,
+    !ridership_outlier
+  )
+
+#fit second model
+model_no_outliers <- lm(
+  ridership_pct_change ~ oil_pct_change,
+  data = no_outliers
+)
+
+#model results
+sensitivity_results <- tibble(
+  Model = c(
+    "All Observations",
+    "Excluding Flagged Months"
+  ),
+
+  Slope = c(
+    coef(model_all)[2],
+    coef(model_no_outliers)[2]
+  ),
+
+  `P-Value` = c(
+    summary(model_all)$coefficients[2, 4],
+    summary(model_no_outliers)$coefficients[2, 4]
+  ),
+
+  `R-Squared` = c(
+    summary(model_all)$r.squared,
+    summary(model_no_outliers)$r.squared
+  ),
+
+  Observations = c(
+    nobs(model_all),
+    nobs(model_no_outliers)
+  )
+)
+```
+
+```{r}
+#| code-fold: true
+#| code-summary: "Checking Residual Autocorrelation"
+#| code-overflow: wrap
+
+acf(
+  residuals(model),
+  main = "Autocorrelation of Regression Residuals"
+)
+```
+
+**Accounting for Seasonality**
+
+To examine whether the initial relationship persisted after accounting for seasonality, a second regression model was developed that incorporated differences across calendar months.
+
+This adjustment substantially changed the results. The estimated oil-price coefficient decreased from 0.247 to 0.034, while its p-value increased from 0.012 to 0.590. Consequently, the previously significant positive relationship was no longer statistically significant after accounting for recurring monthly patterns.
+
+The seasonal model also explained considerably more variation in ridership changes. R-squared increased from 0.110 to 0.765, while adjusted R-squared increased from 0.094 to 0.699. These improvements suggest that recurring calendar-month patterns contribute substantially to explaining fluctuations in public transit ridership.
+
+```{r}
+#| code-fold: true
+#| code-summary: "Regression Accounting for Seasonality"
+
+
+
+# Add calendar-month indicators
+seasonal_regression_data <- analysis_data |>
+  mutate(
+    calendar_month = factor(month(month))
+  )
+
+# Original regression
+original_model <- lm(
+  ridership_pct_change ~ oil_pct_change,
+  data = seasonal_regression_data
+)
+
+# Regression accounting for month-of-year effects
+seasonal_model <- lm(
+  ridership_pct_change ~ oil_pct_change + calendar_month,
+  data = seasonal_regression_data
+)
+
+# Extract model results
+original_summary <- summary(original_model)
+seasonal_summary <- summary(seasonal_model)
+
+# Comparison table
+model_comparison <- tibble(
+  Model = c(
+    "Original Regression",
+    "Seasonally Adjusted Regression"
+  ),
+
+  Oil_Price_Coefficient = c(
+    coef(original_model)["oil_pct_change"],
+    coef(seasonal_model)["oil_pct_change"]
+  ),
+
+  P_Value = c(
+    original_summary$coefficients["oil_pct_change", "Pr(>|t|)"],
+    seasonal_summary$coefficients["oil_pct_change", "Pr(>|t|)"]
+  ),
+
+  R_Squared = c(
+    original_summary$r.squared,
+    seasonal_summary$r.squared
+  ),
+
+  Adjusted_R_Squared = c(
+    original_summary$adj.r.squared,
+    seasonal_summary$adj.r.squared
+  )
+)
+
+model_comparison |>
+  gt() |>
+  tab_header(
+    title = "Comparison of Regression Models",
+    subtitle = "Before and After Accounting for Seasonality"
+  ) |>
+  
+  # Rename columns for readability
+  cols_label(
+    Model = "Model",
+    Oil_Price_Coefficient = "Oil Price Coefficient",
+    P_Value = "P-Value",
+    R_Squared = "R-Squared",
+    Adjusted_R_Squared = "Adjusted R-Squared"
+  ) |>
+  
+  # Format coefficients to three decimal places
+  fmt_number(
+    columns = c(
+      Oil_Price_Coefficient,
+      P_Value,
+      R_Squared,
+      Adjusted_R_Squared
+    ),
+    decimals = 3
+  ) |>
+  # Add a note explaining the coefficients
+  tab_source_note(
+    source_note = paste(
+      "The oil-price coefficient represents the estimated",
+      "percentage-point change in ridership growth associated",
+      "with a one-percentage-point increase in oil-price growth."
+    )
+  ) 
+```
+
+Further diagnostic testing showed that the pronounced twelve-month autocorrelation observed in the original regression was substantially reduced after accounting for seasonality. Although some residual autocorrelation remained, this improvement suggested that the seasonal model captured important patterns overlooked by the original regression.
+
+```{r}
+#| code-fold: true
+#| code-summary: "Seasonal Regression Residual Diagnostics"
+
+acf(
+  residuals(seasonal_model),
+  main = "Residual Autocorrelation After Seasonal Adjustment"
+)
+```
+
+To further evaluate the reliability of the initial findings, a sensitivity analysis was conducted by excluding two observations previously identified as potential outliers. Without these observations, the original regression coefficient decreased from 0.247 to 0.031, while its p-value increased from 0.012 to 0.799. Additionally, R-squared decreased from 0.110 to 0.001, indicating that the model explained almost none of the variation in ridership changes after excluding these observations. This suggests that the statistically significant relationship identified in the original regression was strongly influenced by a small number of unusual observations.
+
+Overall, these findings suggest that the relationship between crude oil prices and public transit ridership is weaker and less consistent than the initial analysis indicated. Both accounting for seasonality and excluding unusual observations substantially weakened the original relationship, with neither adjusted analysis producing a statistically significant oil-price coefficient. Although these findings do not establish that oil prices have no influence on transportation behavior, they suggest that recurring seasonal patterns and unusual observations play important roles in interpreting the apparent relationship between oil prices and transit ridership.
