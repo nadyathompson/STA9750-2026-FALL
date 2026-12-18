@@ -38,13 +38,13 @@ Two datasets were used in this analysis.
 
 The first dataset contains monthly public transportation ridership observations from the Federal Transit Administration's National Transit Database (NTD).
 
-The NTD collects transportation operating information monthly from transit agencies that meet federal reporting requirements. For this analysis, I will be using unlinked passenger trips (UPT) as the measure of ridership. UPT represents individual vehicle boardings rather than unique commuters, meaning transfers may generate multiple observations.
+The NTD collects transportation operating information monthly from transit agencies that meet federal reporting requirements. For this analysis, I will be used unlinked passenger trips (UPT) as the measure of ridership. UPT represents individual vehicle boardings rather than unique commuters, meaning transfers may generate multiple observations.
 
 Data was retrieved through the Department of Transportation’s public API using the httr2 package. A SoQL query selected monthly observations and aggregated ridership across reporting agencies to calculate national totals.
 
 It should be noted that the monthly NTD data primarily represents larger urban transit agencies, with smaller and rural systems excluded from the API dataset. Therefore, the monthly ridership total should not be seen as a complete census of every public transportation trip in the country. Looking at both driving activity *and* public transportation in our study will hopefully alleviate some of this regional bias in our overall findings. 
 
-The second dataset contains average monthly West Texas Intermediate crude oil prices obtained from Federal Reserve Economic Data (FRED) using the quantmod package. The dataset originates from the U.S. Energy Information Administration and provides a consistent benchmark for measuring crude oil price fluctuations. WTI was selected for all of our analysis because it provides a consistent benchmark for examining changes in crude oil prices over time. However, crude oil prices do not directly represent retail gasoline prices, which are more closely related to the transportation costs consumers experience. 
+The second dataset contains average monthly West Texas Intermediate crude oil prices obtained from Federal Reserve Economic Data (FRED) using the quantmod package. The dataset originates from the U.S. Energy Information Administration and provides a consistent benchmark for measuring crude oil price fluctuations. WTI was selected for the group's analysis because it provides a consistent benchmark for examining changes in crude oil prices over time. However, crude oil prices do not directly represent retail gasoline prices, which are more closely related to the transportation costs consumers experience. 
 
 
 ```{r}
@@ -311,7 +311,7 @@ final_observations <- nrow(analysis_data)
 #count excluded observations
 excluded_observations <- nrow(combined) - final_observations
 ```
-Now that our data has been prepared, we can move onto EDA.
+Now that our data has been prepared, we can proceed with the exploratory data analysis (EDA).
 
 
 ## Exploratory Data Analysis
@@ -576,7 +576,7 @@ ggplot(
     legend.position = "bottom"
   )
 ```
-To examine whether this pattern extended beyond March, monthly percentage changes in both variables were plotted throughout the study period. The visualization revealed considerable fluctuations, with numerous months where oil prices and transit ridership moved in different directions. Although some periods exhibited simultaneous increases or decreases, there was no obvious or consistent relationship between the two variables. These findings are consistent with what we saw in the first two graphs, oil price alone may not explain changes in transit ridership. In our statistical analysis, correlation and regression analyses were conducted to evaluate the direction, strength, and statistical significance of this relationship.
+To examine whether this pattern extended beyond March, monthly percentage changes in both variables were plotted throughout the study period. The visualization revealed considerable fluctuations, with numerous months where oil prices and transit ridership moved in different directions. Although some periods exhibited simultaneous increases or decreases, there was no obvious or consistent relationship between the two variables. These findings are consistent with the patterns observed in the first two graphs, suggesting that oil prices alone may not explain changes in transit ridership. In our statistical analysis, correlation and regression analyses were conducted to evaluate the direction, strength, and statistical significance of this relationship.
 
 
 ## Statistical Analysis
@@ -884,4 +884,8 @@ Future research incorporating retail gasoline prices, regional transit data, and
 [*NTD - Complete Monthly Ridership (with Adjustments and Estimates)*](https://data.transportation.gov/Public-Transit/Complete-Monthly-Ridership-with-Adjustments-and-Es/8bui-9xvu/about_data)
 
 [*FRED - Crude Oil Prices: West Texas Intermediate (WTI) - Cushing, Oklahoma*](https://fred.stlouisfed.org/series/MCOILWTICO)
-*Note: Monthly oil prices were obtained through quantmod package in R, not through the spreadsheets available on the website. The link is here to show source of the data.*
+*Note: Monthly oil prices were obtained through the quantmod package in R, rather than through the spreadsheets available on the website. The link is provided to identify the original data source.*
+
+::: {.callout-note title="AI Usage Statement" collapse=True}
+Copilot was used to troubleshoot code errors while completing this project, as well as correct typos and grammatical errors.
+:::
