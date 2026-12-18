@@ -146,4 +146,3 @@ By bringing together our findings on consumer spending and transportation behavi
 - Consumer Credit (Hannatu Shehu): <https://hannnatushehu.github.io/STA9750-2026-FALL/individual_report.html>
 - Restaurant Sales (Deokkyun Han): <https://eric-han-baruch.github.io/STA9750-2026-FALL/individual_report.html>
 - Public Transit (Nadya Thompson): <https://nadyathompson.github.io/STA9750-2026-FALL/individual_report.html>
-- Public Transit (Nadya Thompson): <https://nadyathompson.github.io/STA9750-2026-FALL/individual_report.html>
