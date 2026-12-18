@@ -1,13 +1,15 @@
 ---
 title: "Crude Awakening: How did the rise in 2026 oil prices affect public transportation ridership?"
-format: html
+format: 
+  html:
+    code-tools: true
 ---
 
 ## Introduction
 
-Throughout 2026, fluctuations in crude oil prices raised questions about how Americans respond to changes in transportation costs. Oil prices influence the cost of producing gasoline and other transportation fuels, making them an important consideration for individuals who regularly drive. When fuel becomes more expensive, commuters may reconsider how they travel, potentially reducing unnecessary trips or switching to alternative forms of transportation such as flying or public transit.
+Throughout 2026, fluctuations in crude oil prices raised questions about how Americans respond to changes in transportation costs. Oil prices influence the cost of producing gasoline and other transportation fuels, making them an important consideration for individuals who regularly drive. When fuel becomes more expensive, commuters may reconsider how they travel, potentially reducing unnecessary trips or switching to alternative forms of transportation.
 
-This analysis was conducted as part of a broader group project investigating how rising oil prices in 2026 affected American consumer behavior and transportation. While the group examined several spending and transportation indicators, my individual analysis focuses on the relationship between crude oil prices and public transit ridership.
+This analysis was conducted as part of a broader group project investigating the overarching question: **How did the rise in oil prices during 2026 affect consumer behavior and transportation in the United States?** While the group examined several spending and transportation indicators, my individual analysis focuses on the relationship between crude oil prices and public transit ridership. This provides a distinct perspective on transportation behavior by investigating whether increasing fuel costs are associated with a shift toward public transit rather than personal vehicle use. Although changes in driving activity may indicate that consumers are traveling differently, they cannot independently establish whether consumers are substituting public transportation for driving. Examining ridership helps investigate this possibility.
 
 Specifically, this report addresses the research question: **How did changes in crude oil prices relate to public transportation ridership, particularly during 2026?** By examining monthly changes in oil prices and national transit ridership, the analysis investigates whether increasing transportation costs are associated with greater public transit use.
 
@@ -41,8 +43,6 @@ The NTD collects transportation operating information monthly from transit agenc
 Data was retrieved through the Department of Transportation’s public API using the httr2 package. A SoQL query selected monthly observations and aggregated ridership across reporting agencies to calculate national totals.
 
 It should be noted that the monthly NTD data primarily represents larger urban transit agencies, with smaller and rural systems excluded from the API dataset. Therefore, the monthly ridership total should not be seen as a complete census of every public transportation trip in the country. Looking at both driving activity *and* public transportation in our study will hopefully alleviate some of this regional bias in our overall findings. 
-
-Another consideration is that the NTD creates estimates of UPT for missing observations. These adjustments are incorporated into the published data (separate from the total UPT values), but not in the API data used in this analysis.
 
 The second dataset contains average monthly West Texas Intermediate crude oil prices obtained from Federal Reserve Economic Data (FRED) using the quantmod package. The dataset originates from the U.S. Energy Information Administration and provides a consistent benchmark for measuring crude oil price fluctuations. WTI was selected for all of our analysis because it provides a consistent benchmark for examining changes in crude oil prices over time. However, crude oil prices do not directly represent retail gasoline prices, which are more closely related to the transportation costs consumers experience. 
 
@@ -103,7 +103,7 @@ monthly_oil <- tibble(
   avg_oil_price = as.numeric(oil_prices$MCOILWTICO)
 )
 
-#keeping January 2022 - October 2026 dates for analysis
+#keeping January 2022 - September 2026 dates for analysis
 monthly_oil <- monthly_oil |>
   filter(
     month >= as.Date("2022-01-01"),
@@ -158,7 +158,7 @@ missing_oil_dates <- nrow(missing_oil_months)
 n_transit <- nrow(monthly_ridership)
 n_oil <- nrow(monthly_oil)
 ```
-Before conducting exploratory and statistical analyses, both datasets were evaluated for completeness and consistency. The transit dataset contained `{r} n_transit` monthly observations, while the oil-price dataset contained `{r} n_oil` observations. An examination of missing values identified `{r} missing_transit + missing_oil` missing values and `{r} missing_transit_dates + missing_transit_dates` missing months in both datasets. Additionally, the datasets contained `{r} duplicate_transit + duplicate_oil` duplicate months. This means our data is very clean, and we can move onto joining our datasets.
+Before conducting exploratory and statistical analyses, both datasets were evaluated for completeness and consistency. The transit dataset contained `{r} n_transit` monthly observations, while the oil-price dataset contained `{r} n_oil` observations. An examination of missing values identified `{r} missing_transit + missing_oil` missing values and `{r} missing_transit_dates + missing_transit_dates` missing months in both datasets. Additionally, the datasets contained `{r} duplicate_transit + duplicate_oil` duplicate months. These checks found no missing observations, duplicate months, or gaps in date coverage, supporting the datasets' suitability for further analysis.
 
 
 ### Joining the Data
@@ -744,6 +744,8 @@ acf(
 
 ### Accounting for Seasonality
 
+The seasonal regression included calendar month as a categorical predictor, allowing the model to estimate differences in average ridership growth across months of the year. This approach accounts for recurring monthly patterns without assuming that ridership changes follow a constant trend throughout the year. The oil-price coefficient therefore estimates the association between oil-price changes and ridership changes after controlling for these calendar-month differences. This is particularly relevant given the recurring February-to-March increases identified during exploratory analysis.
+
 To examine whether the initial relationship persisted after accounting for seasonality, a second regression model was developed that incorporated differences across calendar months.
 This adjustment substantially changed the results. The estimated oil-price coefficient decreased from 0.247 to 0.034, while its p-value increased from 0.012 to 0.590. Consequently, the previously significant positive relationship was no longer statistically significant after accounting for recurring monthly patterns.
 
@@ -857,13 +859,13 @@ The statistical analyses indicate that the relationship between crude oil prices
 
 The sensitivity analysis further demonstrated that the initial relationship depended heavily on two unusual observations. Together, these findings suggest that the original positive association was not robust to seasonal adjustment or outlier exclusion. Consequently, the results provide limited evidence of a consistent contemporaneous relationship between monthly oil-price changes and transit ridership changes.
 
-Although increased transit use represents one possible consumer response to higher driving costs, the results suggest that this response was not consistently observable in national monthly ridership data after accounting for seasonality. This provides an important qualification to the broader investigation: changes in oil prices may be associated with some aspects of consumer spending or driving behavior without necessarily corresponding to measurable increases in public transit ridership.
+These findings contribute to the overarching research question by examining whether increased public transit use represents a measurable response to rising transportation costs. Although public transit offers an alternative to personal vehicle travel, the results do not provide strong evidence that increased ridership was a consistent response to rising crude oil prices during the study period. This distinction is important when interpreting the group's broader findings. Even if changes in consumer spending or driving activity suggest responses to rising oil prices, these changes do not necessarily correspond to increased public transit use. By examining ridership separately, this analysis helps distinguish potential changes in driving behavior and transportation expenditures from shifts toward public transportation, contributing a different perspective to the group's investigation of consumer responses to rising oil prices.
 
 ### Limitations
 
 Several limitations affect the interpretation of these findings. First, national aggregate ridership data may obscure regional differences in transportation behavior and transit accessibility. Additionally, WTI crude oil prices do not directly measure the retail gasoline prices experienced by commuters. Important explanatory variables, including employment patterns, transit availability, and broader economic conditions, were also excluded.
 
-Another limitation concerns the types of transportation represented in the dataset. The NTD's monthly ridership data primarily covers urban and metropolitan transit systems rather than long-distance intercity transportation. Consequently, the analysis does not capture travel behavior involving services such as Amtrak, private intercity buses and trains (Greyhound, Megabus, and FlixBus), or air travel. However, focusing on local and regional public transportation is also appropriate for the research question, as these services provide alternatives to personal vehicles for recurring activities such as commuting, shopping, and attending school. Changes in transportation costs may influence these routine travel decisions differently than occasional long-distance trips. Therefore, while the findings cannot be generalized to all forms of transportation, they remain relevant to understanding whether fluctuations in crude oil prices are associated with changes in everyday public transit use.
+Another limitation concerns the types of transportation represented in the dataset. The NTD's monthly ridership data primarily covers urban and metropolitan transit systems rather than long-distance intercity transportation. Consequently, the analysis does not capture travel behavior involving services such as Amtrak, private intercity bus services such as Greyhound, Megabus, and FlixBus, or air travel. However, focusing on local and regional public transportation is also appropriate for the research question, as these services provide alternatives to personal vehicles for recurring activities such as commuting, shopping, and attending school. Changes in transportation costs may influence these routine travel decisions differently than occasional long-distance trips. Therefore, while the findings cannot be generalized to all forms of transportation, they remain relevant to understanding whether fluctuations in crude oil prices are associated with changes in everyday public transit use.
 
 The analysis was limited to 56 monthly observations, restricting the ability to evaluate longer-term relationships. Furthermore, residual autocorrelation remained after seasonal adjustment, potentially affecting the reliability of conventional regression inference. These limitations should be considered when interpreting the statistical results.
 
